@@ -14,7 +14,8 @@ setup(
     zip_safe=True,
     maintainer='T3 Gemstone',
     maintainer_email='support@t3gemstone.org',
-    description='Differential drive: encoder-feedback motor control and wheel odometry',
+    description=('Differential drive (H-bridge + encoders or a hoverboard mainboard): '
+                 'wheel speed control and odometry'),
     license='Apache-2.0',
     tests_require=['pytest'],
     entry_points={

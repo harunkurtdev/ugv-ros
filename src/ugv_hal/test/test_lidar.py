@@ -38,6 +38,14 @@ def test_choose_source_precedence():
         choose_source('', None, 'serial')
 
 
+def test_sllidar_arguments_scan_mode_only_when_set():
+    assert not any('scan_mode' in a for a in sllidar_arguments('/dev/ttyUSB0', 1000000,
+                                                               'lidar_link', False, True))
+    args = sllidar_arguments('/dev/ttyUSB0', 1000000, 'lidar_link', False, True, 'DenseBoost')
+    assert 'scan_mode:=DenseBoost' in args
+    assert 'serial_baudrate:=1000000' in args
+
+
 def test_sllidar_arguments():
     args = sllidar_arguments('/dev/ttyS3', 115200, 'lidar_link', False, True)
     assert args[:3] == ['--ros-args', '-r', '__node:=sllidar_node']

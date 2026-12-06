@@ -61,6 +61,7 @@ class LidarManagerNode(Node):
             'frame_id': 'lidar_link',
             'inverted': False,
             'angle_compensate': True,
+            'scan_mode': '',
             'restart_delay': 3.0,
             'usb.port': '',
             'gpio.port': '/dev/ttyS0',
@@ -137,7 +138,8 @@ class LidarManagerNode(Node):
             return self._fail(f"no lidar port: {self._port or '(not found)'}; {hint}")
 
         args = sllidar_arguments(self._port, self._p('baudrate'), self._p('frame_id'),
-                                 self._p('inverted'), self._p('angle_compensate'))
+                                 self._p('inverted'), self._p('angle_compensate'),
+                                 self._p('scan_mode'))
         try:
             self._proc = subprocess.Popen([self._driver, *args], preexec_fn=_die_with_parent)
         except OSError as e:

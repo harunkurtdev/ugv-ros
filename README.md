@@ -46,6 +46,17 @@ gemstone@t3-gem-o1:$ sudo bash scripts/start-native.sh
 
 `sudo bash scripts/install-service.sh 1` starts the robot at every boot; `1` is its `ROS_DOMAIN_ID`. Before the first drive, follow the [installation](https://docs.t3gemstone.org/en/projects/ugv-ros/installation) and [field test](https://docs.t3gemstone.org/en/projects/ugv-ros/field-test) guides for the Deneyap firmware, the overlays and the hardware checks.
 
+## Hoverboard drive
+
+`ugv_base` can drive a hoverboard mainboard instead of the H-bridge and encoders. The mainboard runs [hoverboard-firmware-hack-FOC](https://github.com/EmanuelFeru/hoverboard-firmware-hack-FOC) with `VARIANT_USART` and connects to an O1 UART. Set `drive: hoverboard` in `ugv_base_node`'s section of the hardware file; the `hoverboard.*` keys are listed in `src/ugv_base/ugv_base/config.py`. Everything after `/wheel/odom` (EKF, SLAM, Nav2, web UI) stays the same.
+
+- The driver detects the firmware from the feedback size: 18 bytes means upstream (no wheel counters), 22 or 26 bytes means the hoverboard-robotics fork (hall counters).
+- `speed_loop: true` runs the wheel speed loop on the O1, on every feedback frame, for boards in VLT_MODE. With `false`, the command is the RPM for a board in SPD_MODE.
+- Low-battery protection limits the speed, then stops the wheels. The voltage is published on `/battery_state`.
+- `ros2 run ugv_base hw_check hoverboard --config <file>` checks the link and the wheel directions.
+
+A robot built on this stack keeps its own files in its own package and passes them to `robot.launch.py`: `hardware:=`, `robot_config:=` (geometry and URDF), `ekf_config:=`, and `nav_overrides:=`, `slam_overrides:=` and `control_overrides:=` (only the keys that differ). Example: [hoverboard-gemstone](https://github.com/harunkurtdev/hoverboard-gemstone).
+
 ## Development environment
 
 Building, testing and hardware-free trials need no ROS 2 on your computer: a development environment with Ubuntu 24.04 and ROS 2 Jazzy is built from the `box` stage of the `Dockerfile` and opened with Distrobox. The repository appears inside it as `/home/workdir`.

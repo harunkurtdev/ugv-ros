@@ -8,10 +8,20 @@
 
 GpioDrivetrain drives the real hardware; SimDrivetrain (backend: mock) generates
 encoder counts from a simple motor model. The layer above treats them the same.
+
+HoverboardDrivetrain (drive: hoverboard) is speed-controlled instead: the
+mainboard link closes the wheel loop itself, so it takes wheel speeds and
+reports travel and measured speed directly:
+
+    dt.velocity_control             # True
+    dt.set_speed(left, right)       # [m/s], forward positive
+    dt.travel()                     # (left, right) [m] since the last call
+    dt.speeds()                     # (left, right) measured [m/s]
 """
 
 import math
 
+from ugv_base import hoverboard as hb
 from ugv_base.encoder import EncoderReader, multiplier
 from ugv_hal.gpio import open_chip, resolve_pin
 from ugv_hal.pwm import open_pwm
@@ -183,7 +193,117 @@ class SimDrivetrain:
         pass
 
 
+def link_settings(cfg: dict) -> hb.LinkSettings:
+    p = 'hoverboard.'
+    return hb.LinkSettings(
+        speed_loop=bool(cfg[p + 'speed_loop']),
+        ticks_per_rev=int(cfg[p + 'ticks_per_rev']),
+        encoder_wrap=int(cfg[p + 'encoder_wrap']),
+        swap_wheels=bool(cfg[p + 'swap_wheels']),
+        invert_left=bool(cfg[p + 'invert_left']),
+        invert_right=bool(cfg[p + 'invert_right']),
+        mb_invert_left=bool(cfg[p + 'mainboard.invert_left']),
+        mb_invert_right=bool(cfg[p + 'mainboard.invert_right']),
+        speed_coeff=float(cfg[p + 'mainboard.speed_coeff']),
+        steer_coeff=float(cfg[p + 'mainboard.steer_coeff']),
+        n_mot_max=float(cfg[p + 'mainboard.n_mot_max']),
+        cmd_period=float(cfg[p + 'cmd_period']),
+        cmd_timeout=float(cfg[p + 'cmd_timeout']),
+        gains=hb.LoopGains(**{k: float(cfg[f'{p}loop.{k}']) for k in (
+            'static', 'kff', 'kp', 'ki', 'i_max', 'u_max')}),
+        battery=hb.BatterySettings(
+            protect=bool(cfg[p + 'battery.protect']),
+            cells=int(cfg[p + 'battery.cells']),
+            low=float(cfg[p + 'battery.low']),
+            critical=float(cfg[p + 'battery.critical']),
+            recover=float(cfg[p + 'battery.recover']),
+            low_speed_scale=float(cfg[p + 'battery.low_speed_scale'])),
+    )
+
+
+def open_hoverboard_port(cfg: dict):
+    if cfg['backend'] == 'mock':
+        layout = int(cfg['hoverboard.mock_layout'])
+        return hb.FakeMainboard(layout=layout, mode='vlt' if layout == hb.LEN_UPSTREAM else 'spd')
+    import serial    # python3-serial; only needed on the robot
+    return serial.Serial(cfg['hoverboard.port'], int(cfg['hoverboard.baudrate']), timeout=0,
+                         write_timeout=0.1)
+
+
+class HoverboardDrivetrain:
+    """Hoverboard mainboard on a UART. Wheel speed control runs in the link
+    (hoverboard.py), in its own thread, on every feedback frame."""
+
+    velocity_control = True
+
+    def __init__(self, cfg: dict, port=None, start: bool = True):
+        self._radius = cfg['wheel_radius']
+        if self._radius <= 0.0:
+            raise ValueError('wheel_radius must be positive')
+        self._max_speed = cfg['max_wheel_speed']
+        settings = link_settings(cfg)
+        if cfg['backend'] == 'mock' and port is None:
+            # The fake board must match the mode the link expects.
+            settings.speed_loop = int(cfg['hoverboard.mock_layout']) == hb.LEN_UPSTREAM
+        self.link = hb.HoverboardLink(port or open_hoverboard_port(cfg), settings)
+        self._last_revs = None
+        self.notes = []
+        if start:
+            self.link.start()
+
+    def _rpm(self, speed):
+        return speed / (2.0 * math.pi * self._radius) * 60.0
+
+    def _mps(self, rpm):
+        return rpm / 60.0 * 2.0 * math.pi * self._radius
+
+    def set_speed(self, left: float, right: float):
+        self.link.set_wheel_rpm(self._rpm(left), self._rpm(right))
+
+    def set_duty(self, left: float, right: float):
+        """Duty-style interface for tools: percent of max_wheel_speed."""
+        self.set_speed(left / 100.0 * self._max_speed, right / 100.0 * self._max_speed)
+
+    def travel(self):
+        revs = self.link.state().revs
+        if self._last_revs is None:
+            self._last_revs = revs
+        delta = tuple((revs[i] - self._last_revs[i]) * 2.0 * math.pi * self._radius
+                      for i in range(2))
+        self._last_revs = revs
+        return delta
+
+    def speeds(self):
+        rpm = self.link.state().rpm
+        return self._mps(rpm[0]), self._mps(rpm[1])
+
+    def state(self) -> hb.LinkState:
+        return self.link.state()
+
+    def drain_events(self):
+        events = []
+        while self.link.events:
+            events.append(self.link.events.popleft())
+        return events
+
+    def step(self, dt: float):
+        pass
+
+    def counts(self):
+        return None
+
+    def encoder_errors(self):
+        return (0, 0)
+
+    def close(self):
+        self.link.close()
+
+
 def build_drivetrain(cfg: dict):
+    if cfg.get('drive', 'hbridge') == 'hoverboard':
+        return HoverboardDrivetrain(cfg)
+    if cfg.get('drive', 'hbridge') != 'hbridge':
+        raise ValueError(f"drive must be hbridge or hoverboard, got: {cfg['drive']!r}")
     if cfg['backend'] == 'mock':
         return SimDrivetrain(cfg)
     return GpioDrivetrain(cfg, cfg['backend'])

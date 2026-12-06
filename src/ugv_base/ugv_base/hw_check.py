@@ -7,6 +7,7 @@ on a box so that the wheels are off the ground.
   ros2 run ugv_base hw_check motors   --config hardware.yaml [--duty 50] [--seconds 2]
   ros2 run ugv_base hw_check encoders --config hardware.yaml
   ros2 run ugv_base hw_check sweep    --config hardware.yaml
+  ros2 run ugv_base hw_check hoverboard --config hardware.yaml [--rpm 30] [--seconds 2]
 
 pins     : resolves every pin and PWM in the file to a line on the board and finds clashes.
 motors   : drives each motor forward in turn; asks whether the wheel turned
@@ -15,6 +16,10 @@ encoders : does not drive the motors; turn the wheel exactly ONE revolution forw
            by hand and read the count -> encoder.ppr = count / multiplier (x4: 4, x2: 2).
 sweep    : raises the duty from 0 and measures the min_duty at which the wheel
            starts to move and the speed at 100% (max_wheel_speed).
+hoverboard: (drive: hoverboard) checks the mainboard link (feedback size,
+           battery, temperature), then turns each wheel forward in turn and
+           suggests swap_wheels / invert_* / mainboard.invert_* from what you
+           saw and what the board measured.
 For the line sensor: ros2 run ugv_line line_check --config hardware.yaml
 """
 
@@ -26,7 +31,8 @@ import time
 import yaml
 
 from ugv_base.config import flatten, load_yaml_params
-from ugv_base.drivetrain import build_drivetrain
+from ugv_base import hoverboard as hb
+from ugv_base.drivetrain import HoverboardDrivetrain, build_drivetrain
 from ugv_base.encoder import multiplier
 from ugv_hal.gpio import libgpiod_api, resolve_pin
 from ugv_hal.pwm import describe_pwm_chips, resolve_pwm
@@ -126,6 +132,75 @@ def cmd_sweep(cfg, dt, args):
               '(use the lower value of the two wheels)')
 
 
+def cmd_hoverboard(cfg, dt, args):
+    print(f"Mainboard on {cfg['hoverboard.port']} at {cfg['hoverboard.baudrate']} baud ...")
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and not dt.state().connected:
+        time.sleep(0.05)
+    for event in dt.drain_events():
+        print(f'  {event}')
+    st = dt.state()
+    if not st.connected:
+        sys.exit('  !! no valid feedback: board powered on? GND shared? board TX -> O1 RX '
+                 '(pin 10), board RX <- O1 TX (pin 8)? VARIANT_USART at 115200? '
+                 f'checksum errors so far: {st.checksum_errors}')
+    print(f'  feedback: {st.layout} bytes, {st.frames} frames, '
+          f'{st.checksum_errors} checksum errors')
+    print(f'  battery {st.battery_v:.2f} V ({st.battery_state}), board {st.temp_c:.1f} °C')
+    if st.layout == hb.LEN_UPSTREAM and not cfg['hoverboard.speed_loop']:
+        print('  !! upstream firmware (VLT_MODE) with speed_loop: false: the wheels will '
+              'creep or not move; set hoverboard.speed_loop: true')
+    if st.layout != hb.LEN_UPSTREAM and cfg['hoverboard.speed_loop']:
+        print('  note: this board has wheel counters (fork). If it is built in SPD_MODE, '
+              'set hoverboard.speed_loop: false')
+
+    print('\nStand behind the robot facing forward; left/right are your left/right. '
+          'Wheels off the ground.')
+    for idx, side in enumerate(SIDES):
+        input(f'\n[{SIDE_LABEL[side]}] Enter -> turn forward at {args.rpm:.0f} rpm '
+              f'for {args.seconds:.1f} s...')
+        before = dt.state().revs
+        rpm = [0.0, 0.0]
+        peak = [0.0, 0.0]
+        end = time.monotonic() + args.seconds
+        while time.monotonic() < end:
+            rpm[idx] = args.rpm
+            dt.link.set_wheel_rpm(*rpm)
+            now = dt.state().rpm
+            peak = [now[i] if abs(now[i]) > abs(peak[i]) else peak[i] for i in range(2)]
+            time.sleep(0.02)
+        dt.link.set_wheel_rpm(0.0, 0.0)
+        time.sleep(0.8)
+        after = dt.state()
+        turns = [after.revs[i] - before[i] for i in range(2)]
+        for event in dt.drain_events():
+            print(f'  {event}')
+        print(f'  measured: this wheel peak {peak[idx]:+.0f} rpm, {turns[idx]:+.2f} turns; '
+              f'other wheel {peak[1 - idx]:+.0f} rpm')
+        answer = input(f'Did the {SIDE_LABEL[side]} wheel turn? [y/n]: ').strip().lower()
+        if answer.startswith('n'):
+            print('  -> flip hoverboard.swap_wheels (the board\'s left is the robot\'s right)')
+            continue
+        answer = input('Did it turn in the direction that moves the robot FORWARD? '
+                       '[y/n]: ').strip().lower()
+        forward = not answer.startswith('n')
+        if not forward:
+            current = cfg[f'hoverboard.invert_{side}']
+            print(f'  -> flip hoverboard.invert_{side} (currently {current})')
+        wrong_sign = abs(peak[idx]) > 3 and (peak[idx] > 0) != forward
+        if after.faults[idx] == hb.WRONG_WAY or wrong_sign:
+            # The measurement disagrees with what you saw: the board's own mirror setting.
+            board = SIDES[1 - idx] if cfg['hoverboard.swap_wheels'] else side
+            print('  -> the board measures this wheel with the wrong sign (the speed loop '
+                  f'cuts it): flip hoverboard.mainboard.invert_{board}')
+        elif after.faults[idx] == hb.STALLED:
+            print('  !! stalled: the speed loop pushed at its limit and the wheel did not turn')
+        elif abs(peak[idx]) < 3:
+            print('  !! the board measured no speed: hall sensor cable?')
+        else:
+            print(f'  ok. Circumference check: {turns[idx]:.2f} turns should match what you saw')
+
+
 def _sections(path):
     with open(path) as f:
         doc = yaml.safe_load(f) or {}
@@ -178,15 +253,29 @@ def cmd_pins(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=['pins', 'motors', 'encoders', 'sweep'])
+    parser.add_argument('command', choices=['pins', 'motors', 'encoders', 'sweep', 'hoverboard'])
     parser.add_argument('--config', required=True, help='path to hardware.yaml')
     parser.add_argument('--duty', type=float, default=50.0)
     parser.add_argument('--seconds', type=float, default=2.0)
+    parser.add_argument('--rpm', type=float, default=30.0, help='hoverboard: wheel speed')
     args = parser.parse_args(argv)
     if args.command == 'pins':
         return cmd_pins(args.config)
 
     cfg = load_yaml_params(args.config)
+    if args.command == 'hoverboard':
+        if cfg['drive'] != 'hoverboard':
+            sys.exit('hardware.yaml: set drive: hoverboard first')
+        dt = HoverboardDrivetrain(cfg)
+        try:
+            cmd_hoverboard(cfg, dt, args)
+        except KeyboardInterrupt:
+            print()
+        finally:
+            dt.close()
+        return
+    if cfg['drive'] == 'hoverboard':
+        sys.exit(f'{args.command} is for drive: hbridge; use: hw_check hoverboard')
     if args.command == 'sweep' and _cpr(cfg) <= 0:
         sys.exit('set encoder.ppr first (hw_check encoders)')
     dt = build_drivetrain(cfg)

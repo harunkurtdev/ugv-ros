@@ -46,6 +46,17 @@ gemstone@t3-gem-o1:$ sudo bash scripts/start-native.sh
 
 `sudo bash scripts/install-service.sh 1` robotu her açılışta başlatır; `1` robotun `ROS_DOMAIN_ID` değeridir. İlk sürüşten önce Deneyap yazılımı, overlay'ler ve donanım kontrolleri için [kurulum](https://docs.t3gemstone.org/tr/projects/ugv-ros/installation) ve [saha testi](https://docs.t3gemstone.org/tr/projects/ugv-ros/field-test) kılavuzlarını izleyin.
 
+## Hoverboard sürüşü
+
+`ugv_base`, H-köprüsü ve enkoderler yerine bir hoverboard mainboard'unu da sürebilir. Mainboard'da `VARIANT_USART` ile derlenmiş [hoverboard-firmware-hack-FOC](https://github.com/EmanuelFeru/hoverboard-firmware-hack-FOC) çalışır ve O1'in bir UART'ına bağlanır. Donanım dosyasının `ugv_base_node` bölümüne `drive: hoverboard` yazın; `hoverboard.*` anahtarları `src/ugv_base/ugv_base/config.py` dosyasındadır. `/wheel/odom` sonrasındaki her şey (EKF, SLAM, Nav2, web arayüzü) aynı kalır.
+
+- Sürücü, firmware'i geri besleme boyutundan tanır: 18 bayt upstream'dir (tekerlek sayacı yok), 22 veya 26 bayt hoverboard-robotics fork'udur (hall sayaçları).
+- `speed_loop: true`, VLT_MODE'daki kartlar için tekerlek hız döngüsünü O1'de, her geri besleme çerçevesinde çalıştırır. `false` olduğunda komut, SPD_MODE'daki kart için RPM'dir.
+- Düşük batarya koruması önce hızı sınırlar, sonra tekerlekleri durdurur. Gerilim `/battery_state` üzerinde yayınlanır.
+- `ros2 run ugv_base hw_check hoverboard --config <dosya>` bağlantıyı ve tekerlek yönlerini kontrol eder.
+
+Bu yığın üzerine kurulan bir robot kendi dosyalarını kendi paketinde tutar ve `robot.launch.py`'ye verir: `hardware:=`, `robot_config:=` (geometri ve URDF), `ekf_config:=`, ayrıca `nav_overrides:=`, `slam_overrides:=` ve `control_overrides:=` (yalnızca farklı anahtarlar). Örnek: [hoverboard-gemstone](https://github.com/harunkurtdev/hoverboard-gemstone).
+
 ## Geliştirme ortamı
 
 Derleme, test ve donanımsız deneme için bilgisayarınızda ROS 2 gerekmez: Ubuntu 24.04 ve ROS 2 Jazzy içeren geliştirme ortamı `Dockerfile`'ın `box` aşamasından oluşturulur ve Distrobox ile açılır. Depo ortamın içinde `/home/workdir` olarak görünür.

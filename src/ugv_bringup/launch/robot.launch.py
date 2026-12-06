@@ -28,6 +28,17 @@ Arguments:
   map          <path>           pose graph path without extension, for localization
   nav          true | false     Nav2
   gcs          true | false     rosbridge + web UI (http://<robot>:8000)
+
+Another robot built on this stack (e.g. a hoverboard base, drive: hoverboard in
+its hardware file) keeps its own files in its own package and passes them here
+instead of editing this repository:
+  robot_config   <yaml>         geometry (default ugv_description/config/robot.yaml),
+                                also used for the URDF
+  ekf_config     <yaml>         robot_localization (default config/ekf.yaml)
+  control_overrides <yaml>      mode manager / line follower / map manager keys
+                                applied on top of config/control.yaml
+  nav_overrides  <yaml>         Nav2 keys applied on top of ugv_navigation's nav2.yaml
+  slam_overrides <yaml>         slam_toolbox keys applied on top of slam.yaml
 """
 
 import os
@@ -53,6 +64,11 @@ ARGS = {
     'map': '',
     'nav': 'false',
     'gcs': 'true',
+    'robot_config': '',
+    'ekf_config': '',
+    'control_overrides': '',
+    'nav_overrides': '',
+    'slam_overrides': '',
 }
 
 
@@ -76,22 +92,37 @@ def _setup(context):
     bringup = _share('ugv_bringup', context)
     hardware = (os.path.expanduser(arg['hardware'])
                 or os.path.join(bringup, 'config', 'hardware.yaml'))
-    control = os.path.join(bringup, 'config', 'control.yaml')
-    with open(os.path.join(_share('ugv_description', context), 'config', 'robot.yaml')) as f:
+    path = lambda name, default: os.path.expanduser(arg[name]) or default  # noqa: E731
+    # Parameter files applied in order: a robot's own file overrides only its keys.
+    control = [os.path.join(bringup, 'config', 'control.yaml')]
+    if arg['control_overrides']:
+        control.append(os.path.expanduser(arg['control_overrides']))
+    ekf = path('ekf_config', os.path.join(bringup, 'config', 'ekf.yaml'))
+    robot_config = path('robot_config', os.path.join(
+        _share('ugv_description', context), 'config', 'robot.yaml'))
+    with open(robot_config) as f:
         geometry = yaml.safe_load(f)
 
     with open(hardware) as f:
-        line_params = (yaml.safe_load(f) or {}).get('line_sensor_node', {}).get(
-            'ros__parameters', {})
+        hw = yaml.safe_load(f) or {}
+    line_params = hw.get('line_sensor_node', {}).get('ros__parameters', {})
+    base_params = hw.get('ugv_base_node', {}).get('ros__parameters', {})
     # If the Deneyap line sensor uses the UART, the GPIO lidar must not open the same port.
     line_port = (line_params.get('serial', {}).get('port', '/dev/ttyS3')
                  if flag('line') and line_params.get('type') == 'serial' else '')
+    # Nor the hoverboard mainboard's UART.
+    hoverboard_port = (base_params.get('hoverboard', {}).get('port', '/dev/ttyS3')
+                       if base_params.get('drive') == 'hoverboard' else '')
+    if line_port and hoverboard_port and line_port == hoverboard_port:
+        raise RuntimeError(f'the line sensor and the hoverboard both use {line_port}: '
+                           'start with line:=false or move one of them')
 
     fusion = flag('fusion')
     odom_topic = '/odometry/filtered' if fusion else '/wheel/odom'
     # In simulation Gazebo stands in for ugv_base_node, ugv_imu_node and the lidar driver.
     actions = [SetParameter(name='use_sim_time', value=True)] if sim else []
-    actions.append(_include('ugv_description', 'description.launch.py', context))
+    actions.append(_include('ugv_description', 'description.launch.py', context,
+                            robot_config=robot_config))
 
     if not sim:
         actions.append(Node(
@@ -109,7 +140,7 @@ def _setup(context):
     if fusion:
         actions.append(Node(
             package='robot_localization', executable='ekf_node', name='ekf_filter_node',
-            output='screen', parameters=[os.path.join(bringup, 'config', 'ekf.yaml')]))
+            output='screen', parameters=[ekf]))
 
     if flag('lidar') and not mock and not sim:
         actions.append(Node(
@@ -118,7 +149,7 @@ def _setup(context):
                 'backend': backend,
                 'source_override': arg['lidar_source'],
                 'port_override': arg['lidar_port'],
-                'busy_port': line_port,
+                'busy_port': line_port or hoverboard_port,
             }]))
 
     if flag('line'):
@@ -126,12 +157,12 @@ def _setup(context):
             actions.append(Node(package='ugv_line', executable='line_sensor_node',
                                 output='screen', parameters=[hardware, {'backend': backend}]))
         actions.append(Node(package='ugv_line', executable='line_follower_node', output='screen',
-                            parameters=[control]))
+                            parameters=control))
 
     chassis = geometry['chassis']
     actions.append(Node(
         package='ugv_control', executable='mode_manager_node', output='screen',
-        parameters=[control, {
+        parameters=[*control, {
             'footprint.front': float(chassis['x'] + chassis['length'] / 2),
             'footprint.rear': float(chassis['length'] / 2 - chassis['x']),
             'footprint.half_width': float(chassis['width'] / 2),
@@ -143,12 +174,16 @@ def _setup(context):
     if flag('slam'):
         actions.append(_include('ugv_navigation', 'slam.launch.py', context,
                                 slam_mode=arg['slam_mode'], map=arg['map'],
+                                overrides_file=os.path.expanduser(arg['slam_overrides']),
                                 use_sim_time=str(sim).lower()))
         actions.append(Node(package='ugv_navigation', executable='map_manager_node',
                             output='screen',
-                            parameters=[control, {'slam_mode': arg['slam_mode']}]))
+                            parameters=[*control, {'slam_mode': arg['slam_mode']}]))
     if flag('nav'):
-        actions.append(_include('ugv_navigation', 'nav.launch.py', context, odom_topic=odom_topic))
+        nav_args = {'odom_topic': odom_topic}
+        if arg['nav_overrides']:
+            nav_args['overrides_file'] = os.path.expanduser(arg['nav_overrides'])
+        actions.append(_include('ugv_navigation', 'nav.launch.py', context, **nav_args))
     if flag('gcs'):
         actions.append(_include('ugv_gcs', 'gcs.launch.py', context))
     return actions

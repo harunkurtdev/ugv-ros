@@ -11,6 +11,11 @@ the launch file sets publish_tf:=true.
 With encoder.mode: none the motors are driven open loop and odometry is
 estimated from the commanded speed (with high covariance) — only as an
 emergency fallback without encoders.
+
+With drive: hoverboard the drivetrain is speed-controlled (the mainboard link
+runs the wheel loop on every feedback frame): steps 1 and 3 become "ramped
+wheel speeds -> link" and "travel + measured speed <- link"; the battery
+voltage the board reports goes out on /battery_state.
 """
 
 import math
@@ -19,7 +24,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import BatteryState, JointState
 from std_msgs.msg import Float32MultiArray
 from tf2_ros import TransformBroadcaster
 
@@ -41,11 +46,15 @@ class BaseNode(Node):
         self.cfg = cfg
 
         self.drivetrain = build_drivetrain(cfg)
-        self.closed_loop = cfg['encoder.mode'] != 'none' or cfg['backend'] == 'mock'
-        self.cpr = getattr(self.drivetrain, 'counts_per_rev',
-                           cfg['encoder.ppr'] * multiplier(cfg['encoder.mode']))
-        if self.closed_loop and self.cpr <= 0:
-            raise ValueError('encoder.ppr must be set (measure it with hw_check encoders)')
+        self.velocity_drive = getattr(self.drivetrain, 'velocity_control', False)
+        self.closed_loop = (self.velocity_drive or cfg['encoder.mode'] != 'none'
+                            or cfg['backend'] == 'mock')
+        self.cpr = 0.0
+        if not self.velocity_drive:
+            self.cpr = getattr(self.drivetrain, 'counts_per_rev',
+                               cfg['encoder.ppr'] * multiplier(cfg['encoder.mode']))
+            if self.closed_loop and self.cpr <= 0:
+                raise ValueError('encoder.ppr must be set (measure it with hw_check encoders)')
 
         self.radius = cfg['wheel_radius']
         self.separation = cfg['wheel_separation']
@@ -68,15 +77,21 @@ class BaseNode(Node):
         self.joint_pub = self.create_publisher(JointState, 'joint_states', 10)
         self.debug_pub = self.create_publisher(Float32MultiArray, '~/wheels', 10)
         self.tf_broadcaster = TransformBroadcaster(self) if cfg['publish_tf'] else None
+        self.battery_pub = (self.create_publisher(BatteryState, 'battery_state', 10)
+                            if self.velocity_drive else None)
         self.create_timer(1.0 / cfg['control_rate'], self._loop)
         # Every /joint_states becomes a TF; publishing at the control rate floods /tf for nothing.
         self.state_every = max(1, round(cfg['control_rate'] / cfg['state_rate']))
         self.loop_count = 0
 
+        if self.velocity_drive:
+            source = (f"drive=hoverboard port={cfg['hoverboard.port']} "
+                      f"speed_loop={cfg['hoverboard.speed_loop']}")
+        else:
+            source = f"drive=hbridge encoder={cfg['encoder.mode']} cpr={self.cpr:.0f}"
         self.get_logger().info(
-            f"started: backend={cfg['backend']} encoder={cfg['encoder.mode']} "
-            f"cpr={self.cpr:.0f} r={self.radius} L={self.separation} "
-            f"vmax={self.max_speed} m/s closed_loop={self.closed_loop}")
+            f"started: backend={cfg['backend']} {source} r={self.radius} "
+            f"L={self.separation} vmax={self.max_speed} m/s closed_loop={self.closed_loop}")
         if not self.closed_loop:
             self.get_logger().warn('no encoders: open-loop driving, estimated odometry')
         for note in getattr(self.drivetrain, 'notes', []):
@@ -105,8 +120,15 @@ class BaseNode(Node):
         targets = self._targets(now)
         ramped = [self.ramps[i].step(targets[i], dt) for i in range(2)]
 
-        counts = self.drivetrain.counts()
-        if self.closed_loop and counts is not None:
+        counts = None if self.velocity_drive else self.drivetrain.counts()
+        if self.velocity_drive:
+            self.drivetrain.set_speed(ramped[0], ramped[1])
+            dist = list(self.drivetrain.travel())
+            speeds = list(self.drivetrain.speeds())
+            duties = list(self.drivetrain.state().output)     # board command units
+            for event in self.drivetrain.drain_events():
+                self.get_logger().warn(f'hoverboard: {event}')
+        elif self.closed_loop and counts is not None:
             deltas = [counts[i] - self.last_counts[i] for i in range(2)]
             self.last_counts = counts
             dist = [counts_to_distance(d, self.cpr, self.radius) for d in deltas]
@@ -118,13 +140,37 @@ class BaseNode(Node):
             duties = [max(-100.0, min(100.0, self.cfg['pid.kff'] * v / self.max_speed * 100.0))
                       for v in ramped]
 
-        self.drivetrain.set_duty(duties[0], duties[1])
+        if not self.velocity_drive:
+            self.drivetrain.set_duty(duties[0], duties[1])
         self.loop_count += 1
         state = self.loop_count % self.state_every == 0
         self._publish(now, dist, speeds, state)
         if state:
             self.debug_pub.publish(Float32MultiArray(data=[
                 ramped[0], speeds[0], duties[0], ramped[1], speeds[1], duties[1]]))
+            if self.battery_pub is not None:
+                self._publish_battery(now)
+
+    def _publish_battery(self, now):
+        link = self.drivetrain.state()
+        if not link.connected:
+            return
+        msg = BatteryState()
+        msg.header.stamp = now.to_msg()
+        msg.voltage = float(link.battery_filtered or link.battery_v)
+        msg.temperature = float(link.temp_c)        # mainboard temperature
+        msg.current = float('nan')
+        msg.charge = msg.capacity = msg.design_capacity = msg.percentage = float('nan')
+        msg.power_supply_status = BatteryState.POWER_SUPPLY_STATUS_DISCHARGING
+        msg.power_supply_health = {
+            'ok': BatteryState.POWER_SUPPLY_HEALTH_GOOD,
+            'low': BatteryState.POWER_SUPPLY_HEALTH_GOOD,
+            'critical': BatteryState.POWER_SUPPLY_HEALTH_DEAD,
+        }.get(link.battery_state, BatteryState.POWER_SUPPLY_HEALTH_UNKNOWN)
+        msg.power_supply_technology = BatteryState.POWER_SUPPLY_TECHNOLOGY_LION
+        msg.present = True
+        msg.location = f'hoverboard:{link.battery_state}'
+        self.battery_pub.publish(msg)
 
     def _publish(self, now, dist, speeds, state):
         pose = self.odometry.update(dist[0], dist[1])
@@ -169,7 +215,10 @@ class BaseNode(Node):
         self.joint_pub.publish(joints)
 
     def destroy_node(self):
-        self.drivetrain.set_duty(0.0, 0.0)
+        if self.velocity_drive:
+            self.drivetrain.set_speed(0.0, 0.0)
+        else:
+            self.drivetrain.set_duty(0.0, 0.0)
         self.drivetrain.close()
         super().destroy_node()
 

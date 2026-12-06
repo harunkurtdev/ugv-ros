@@ -1,8 +1,10 @@
 <?xml version="1.0"?>
 <robot name="ugv" xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <!-- Dimensions are read from config/robot.yaml; don't hard-code numbers here. -->
-  <xacro:property name="cfg" value="${xacro.load_yaml('$(find ugv_description)/config/robot.yaml')}"/>
+  <!-- Dimensions are read from config/robot.yaml; don't hard-code numbers here.
+       Another robot built on this stack passes its own file: xacro ugv.urdf.xacro robot_config:=<path> -->
+  <xacro:arg name="robot_config" default="$(find ugv_description)/config/robot.yaml"/>
+  <xacro:property name="cfg" value="${xacro.load_yaml('$(arg robot_config)')}"/>
   <xacro:property name="wheel_radius" value="${cfg['wheel_radius']}"/>
   <xacro:property name="wheel_separation" value="${cfg['wheel_separation']}"/>
   <xacro:property name="wheel_width" value="${cfg['wheel_width']}"/>

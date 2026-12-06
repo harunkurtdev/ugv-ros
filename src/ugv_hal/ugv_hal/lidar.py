@@ -56,8 +56,12 @@ def choose_source(override: str, saved, default: str) -> str:
 
 
 def sllidar_arguments(port: str, baudrate: int, frame_id: str,
-                      inverted: bool, angle_compensate: bool) -> list:
-    """sllidar_node command line (ROS arguments only)."""
+                      inverted: bool, angle_compensate: bool, scan_mode: str = '') -> list:
+    """sllidar_node command line (ROS arguments only).
+
+    baudrate: A1/A2 115200, A3/S1 256000, S2/S3 1000000. scan_mode: empty = the
+    lidar's typical mode (e.g. Sensitivity on A1, DenseBoost on S2).
+    """
     params = {
         'channel_type': 'serial',
         'serial_port': port,
@@ -66,6 +70,8 @@ def sllidar_arguments(port: str, baudrate: int, frame_id: str,
         'inverted': 'true' if inverted else 'false',
         'angle_compensate': 'true' if angle_compensate else 'false',
     }
+    if scan_mode:
+        params['scan_mode'] = scan_mode
     args = ['--ros-args', '-r', '__node:=sllidar_node']
     for name, value in params.items():
         args += ['-p', f'{name}:={value}']

@@ -3,6 +3,10 @@
 The same definitions are used by both the ROS node and the ROS-free hw_check
 tool, so both read the same hardware.yaml.
 
+drive: hbridge   - H-bridge motors (GPIO/PWM) + quadrature encoders, PI loop here.
+       hoverboard - hoverboard mainboard on a UART (ugv_base/hoverboard.py); the
+                    board (or its speed loop) takes wheel RPM, odometry comes from
+                    its hall counters / measured RPM. The hbridge keys are unused.
 Pin: "GPIO22" (T3 Gemstone O1 line name) or "gpiochipN:line". PWM: "ecap0", "epwm1:1".
 Empty string = unused.
 NOTE (ROS 2): give float parameters a decimal value in YAML (1.0, not 1).
@@ -10,6 +14,7 @@ NOTE (ROS 2): give float parameters a decimal value in YAML (1.0, not 1).
 
 DEFAULTS = {
     'backend': 'gpiod',               # gpiod | mock (simulation without hardware)
+    'drive': 'hbridge',               # hbridge | hoverboard
     'motor_driver': 'in_in_pwm',      # in_in_pwm (L298N/TB6612) | dir_pwm
     'brake_on_stop': False,
     'pwm_period_ns': 1_000_000,
@@ -38,6 +43,37 @@ DEFAULTS = {
     'pid.min_duty': 0.0,
     'pid.max_duty': 100.0,
     'pid.i_limit': 30.0,              # upper limit of the integral's duty contribution [%]
+
+    # drive: hoverboard (see hoverboard.py; ints stay ints, floats need a decimal point)
+    'hoverboard.port': '/dev/ttyS3',          # UART-MAIN1: O1 TX pin 8, RX pin 10
+    'hoverboard.baudrate': 115200,
+    'hoverboard.speed_loop': True,            # true: VLT_MODE board (upstream default);
+                                              # false: SPD_MODE (hoverboard-robotics fork)
+    'hoverboard.ticks_per_rev': 90,           # 15 pole pairs x 6 hall states
+    'hoverboard.encoder_wrap': 9000,
+    'hoverboard.swap_wheels': False,          # the board's left is the robot's right
+    'hoverboard.invert_left': False,          # robot wheel runs backwards
+    'hoverboard.invert_right': False,
+    'hoverboard.mainboard.invert_left': False,   # the board's INVERT_L_DIRECTION
+    'hoverboard.mainboard.invert_right': False,  # the board's INVERT_R_DIRECTION
+    'hoverboard.mainboard.speed_coeff': 1.0,     # SPEED_COEFFICIENT
+    'hoverboard.mainboard.steer_coeff': 0.5,     # STEER_COEFFICIENT
+    'hoverboard.mainboard.n_mot_max': 1000.0,    # rpm that cmd 1000 means in SPD_MODE
+    'hoverboard.cmd_period': 0.05,
+    'hoverboard.cmd_timeout': 1.0,
+    'hoverboard.loop.static': 60.0,           # speed loop, board command units
+    'hoverboard.loop.kff': 1.0,
+    'hoverboard.loop.kp': 2.0,
+    'hoverboard.loop.ki': 8.0,
+    'hoverboard.loop.i_max': 300.0,
+    'hoverboard.loop.u_max': 500.0,
+    'hoverboard.battery.protect': True,
+    'hoverboard.battery.cells': 10,
+    'hoverboard.battery.low': 3.55,           # V/cell: wheel targets x low_speed_scale
+    'hoverboard.battery.critical': 3.45,      # V/cell: wheels held at zero
+    'hoverboard.battery.recover': 3.70,       # V/cell: back to normal
+    'hoverboard.battery.low_speed_scale': 0.5,
+    'hoverboard.mock_layout': 18,             # backend: mock: 18 (upstream, VLT) | 22 (fork, SPD)
 
     'odom_frame': 'odom',
     'base_frame': 'base_link',

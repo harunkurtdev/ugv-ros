@@ -3,6 +3,8 @@
   slam_mode:=mapping                       new map (default)
   slam_mode:=localization map:=<path>      localize on a saved pose graph
                                            (<path> without extension, e.g. ~/ugv_maps/salon)
+  overrides_file:=<yaml>                   keys applied on top of config/slam.yaml
+                                           (e.g. max_laser_range for a longer-range lidar)
 
 In Jazzy slam_toolbox is a lifecycle node; configure/activate are done here.
 """
@@ -36,6 +38,8 @@ def _setup(context):
 
     share = FindPackageShare('ugv_navigation').perform(context)
     params = os.path.join(share, 'config', 'slam.yaml')
+    extra_file = os.path.expanduser(context.launch_configurations['overrides_file'])
+    extra = [extra_file] if extra_file else []
     node = LifecycleNode(
         package='slam_toolbox',
         executable='async_slam_toolbox_node' if mode == 'mapping'
@@ -43,7 +47,7 @@ def _setup(context):
         name='slam_toolbox',
         namespace='',
         output='screen',
-        parameters=[params, overrides],
+        parameters=[params, *extra, overrides],
     )
     configure = EmitEvent(event=ChangeState(
         lifecycle_node_matcher=matches_action(node),
@@ -61,5 +65,6 @@ def generate_launch_description():
         DeclareLaunchArgument('slam_mode', default_value='mapping'),
         DeclareLaunchArgument('map', default_value=''),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('overrides_file', default_value=''),
         OpaqueFunction(function=_setup),
     ])

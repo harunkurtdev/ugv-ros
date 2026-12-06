@@ -5,7 +5,8 @@
   <version>0.1.0</version>
   <description>
     Differential-drive base: applies /cmd_vel to the H-bridge motors through
-    encoder-feedback PI speed control, and publishes wheel odometry and joint_states.
+    encoder-feedback PI speed control, or to a hoverboard mainboard over a UART,
+    and publishes wheel odometry and joint_states.
   </description>
   <maintainer email="support@t3gemstone.org">T3 Gemstone</maintainer>
   <license>Apache-2.0</license>
@@ -18,6 +19,7 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_ros_py</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-serial</exec_depend>
 
   <test_depend>python3-pytest</test_depend>
 
