@@ -267,3 +267,52 @@ def test_drivetrain_converts_metres_and_rpm():
     assert dt.travel() == (0.0, 0.0)
     dt.close()
     assert board.closed and board.cmd == (0, 0)
+
+
+# --- low speed: the board's RPM is blind below ~5 rpm -------------------------------------
+
+def test_slow_wheel_is_measured_from_the_counters():
+    link, board, clock = _pair(layout=hb.LEN_FORK, mode='spd')
+    _run(link, board, clock, 2.0, rpm=(3.0, 3.0))
+    state = link.state()
+    assert state.counters
+    assert state.rpm == (0.0, 0.0)                 # what the board reports at 3 rpm
+    assert state.speed[0] == pytest.approx(3.0, abs=1.0)
+    assert state.speed[1] == pytest.approx(3.0, abs=1.0)
+
+
+def test_closed_loop_holds_a_crawl_inside_the_blind_spot_with_counters():
+    # VLT board with hall counters (upstream + ENABLE_ODOMETRY): the loop closes on
+    # the counter rate, where the RPM alone would read 0 and wind the integral up.
+    link, board, clock = _pair(layout=hb.LEN_FORK, mode='vlt')
+    _run(link, board, clock, 3.0, rpm=(4.0, 4.0))
+    start = list(board.ticks)
+    _run(link, board, clock, 3.0, rpm=(4.0, 4.0))
+    for w in range(2):
+        crawl = (board.ticks[w] - start[w]) / 90.0 / 3.0 * 60.0
+        assert crawl == pytest.approx(4.0, abs=1.5), w
+    assert link.state().faults == (0, 0)
+
+
+def test_min_rpm_lifts_small_targets_without_counters():
+    link, board, clock = _pair(min_rpm=6.0)          # 18-byte board
+    _run(link, board, clock, 0.5, rpm=(2.0, -3.0))
+    assert link.state().target_rpm == (6.0, -6.0)
+    _run(link, board, clock, 0.5, rpm=(0.0, 20.0))
+    assert link.state().target_rpm == (0.0, 20.0)  # zero stays zero
+
+
+def test_a_counter_counting_backwards_is_reported_and_fixed_by_counter_invert():
+    clock = Clock()
+    board = hb.FakeMainboard(layout=hb.LEN_FORK, mode='spd', clock=clock, counter_sign=(1, -1))
+    link = hb.HoverboardLink(board, hb.LinkSettings(speed_loop=False), clock=clock)
+    _run(link, board, clock, 2.0, rpm=(30.0, 30.0))
+    assert any('RIGHT wheel counter counts against' in e for e in link.events)
+
+    clock = Clock()
+    board = hb.FakeMainboard(layout=hb.LEN_FORK, mode='spd', clock=clock, counter_sign=(1, -1))
+    link = hb.HoverboardLink(board, hb.LinkSettings(speed_loop=False, counter_invert_right=True),
+                             clock=clock)
+    _run(link, board, clock, 2.0, rpm=(30.0, 30.0))
+    assert not any('counts against' in e for e in link.events)
+    assert link.state().revs[1] > 0.5

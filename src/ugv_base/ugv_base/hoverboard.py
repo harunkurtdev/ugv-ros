@@ -25,9 +25,15 @@ What the mainboard firmware does (and this module depends on):
   RPM the board reports (VLT_MODE); speed_loop: false sends RPM (SPD_MODE).
 * The right motor is mirrored in software (pwmr = -cmdR), so going forward
   speedL_meas > 0 and speedR_meas < 0. Undone here, keeping the measured sign.
-* Wheel counters (fork only) count hall transitions, both increasing forward,
-  wrapping modulo 9000 (100 turns of 90 ticks). The upstream firmware has none:
-  travel is then the integral of the measured RPM, which drifts.
+* Wheel counters count hall transitions (90 per turn), both increasing forward,
+  wrapping modulo 9000 (100 turns). Upstream has them only when built with
+  ENABLE_ODOMETRY (Inc/config.h, merged 2026-07, PR #599; 22-byte feedback,
+  any control mode); the hoverboard-robotics fork always has them. Without
+  them travel is the integral of the measured RPM, which drifts.
+* The measured RPM is whole rpm only, and reads 0 below ~5 rpm (hall edges
+  more than 125 ms apart, BLDC_controller z_maxCntRst). With counters, slow
+  wheels are measured from the counters instead (see slow_rpm); without them,
+  min_rpm lifts small non-zero targets above that blind spot.
 * The board zeroes its command after 0.8 s without a valid frame and refuses
   to arm until it sees a command near zero. Hence a frame every cmd_period,
   zeros included, from the moment the link opens.
@@ -248,7 +254,7 @@ class LoopGains:
     u = static*sign(target) + kff*target + kp*error + integral
 
     static/kff get the wheel moving at once; the integral finds whatever the
-    load really needs. Tuned on the hoverboard robot (36 V, 6.5" hub motors).
+    load really needs. Tuned on the hoverboard robot (36 V pack, 19.2 cm hub-motor wheels).
     """
     static: float = 60.0           # breakaway push
     kff: float = 1.0               # per target rpm
@@ -312,8 +318,10 @@ class WheelSpeedLoop:
         if abs(trial) < g.u_max or (e > 0.0) != (trial > 0.0):
             self._integ = max(-g.i_max, min(g.i_max, self._integ + g.ki * e * dt))
         # Stiction: the push that breaks a wheel free is far more than the push
-        # that keeps it rolling. Unwind fast once the wheel runs over...
-        if measured * sg > abs(target):
+        # that keeps it rolling. Unwind that push fast once the wheel runs over...
+        # (only the push: a negative integral is what lets a rolling wheel crawl
+        # below the static feedforward, and decaying it would pin the speed up)
+        if measured * sg > abs(target) and self._integ * sg > 0.0:
             self._integ *= g.over_decay
         # ...and drop most of it the moment it breaks free (once per command).
         if not self._moving and measured * sg > g.stall_rpm:
@@ -423,6 +431,11 @@ class LinkSettings:
     speed_coeff: float = 1.0             # the board's SPEED_COEFFICIENT
     steer_coeff: float = 0.5             # the board's STEER_COEFFICIENT
     n_mot_max: float = 1000.0            # rpm that cmd 1000 means in SPD_MODE
+    counter_invert_left: bool = False    # hall counter counts against the wheel
+    counter_invert_right: bool = False
+    min_rpm: float = 0.0                 # non-zero targets lifted to at least this; 0 = off
+    slow_rpm: float = 10.0               # below this |rpm|, measure from the counters
+    counter_window: float = 0.25         # [s] counter speed window
     cmd_period: float = 0.05
     cmd_timeout: float = 1.0             # no set_wheel_rpm this long -> stop
     feedback_timeout: float = 0.5        # "disconnected" after this much silence
@@ -435,7 +448,9 @@ class LinkSettings:
 class LinkState:
     connected: bool = False
     layout: int = 0
-    rpm: tuple = (0.0, 0.0)              # measured, robot frame, forward positive
+    rpm: tuple = (0.0, 0.0)              # board's RPM, robot frame, forward positive
+    speed: tuple = (0.0, 0.0)            # best wheel speed [rpm]: counters when slow
+    counters: bool = False               # the board sends wheel counters
     revs: tuple = (0.0, 0.0)             # accumulated wheel revolutions
     target_rpm: tuple = (0.0, 0.0)       # request after battery scaling
     output: tuple = (0.0, 0.0)           # what goes to the board, cmd units
@@ -476,7 +491,11 @@ class HoverboardLink:
         self._request_time = None
         self._target = [0.0, 0.0]
         self._rpm = [0.0, 0.0]
+        self._speed = [0.0, 0.0]
         self._revs = [0.0, 0.0]
+        self._history = deque()          # (time, revs) for the counter speed
+        self._mismatch = [0.0, 0.0]
+        self._mismatch_told = [False, False]
         self._last_cnt = [0, 0]
         self._output = [0.0, 0.0]
         self._fb = None
@@ -557,7 +576,13 @@ class HoverboardLink:
                      now - self._request_time > self.s.cmd_timeout)
         request = [0.0, 0.0] if timed_out else self._request
         scale = self.battery.speed_scale()
-        self._target = [r * scale for r in request]
+        self._target = [self._lift(r * scale) for r in request]
+
+    def _lift(self, rpm):
+        floor = self.s.min_rpm
+        if floor > 0.0 and 0.0 < abs(rpm) < floor:
+            return math.copysign(floor, rpm)
+        return rpm
 
     def _board_side(self, w):
         return 1 - w if self.s.swap_wheels else w
@@ -573,8 +598,10 @@ class HoverboardLink:
     def _tick_sign(self, side):
         # The firmware already negates odom_r, so both counters share the cmd sign.
         if side == LEFT:
-            return -1 if self.s.mb_invert_left else 1
-        return -1 if self.s.mb_invert_right else 1
+            sign = -1 if self.s.mb_invert_left else 1
+            return -sign if self.s.counter_invert_left else sign
+        sign = -1 if self.s.mb_invert_right else 1
+        return -sign if self.s.counter_invert_right else sign
 
     def _handle(self, fb: Feedback, now: float):
         dt = 0.0 if self._last_frame is None else now - self._last_frame
@@ -583,6 +610,7 @@ class HoverboardLink:
                dt > max(self.s.restart_gap, 3.0 * self._period))
         if gap:
             self.events.append(f'{dt * 1000:.0f} ms feedback gap: re-baselined the counters')
+            self._history.clear()
         elif self._frames > 0:
             self._period = dt if learning else 0.9 * self._period + 0.1 * dt
 
@@ -606,11 +634,13 @@ class HoverboardLink:
                 self._revs[w] += rs * self._tick_sign(side) * d / self.s.ticks_per_rev
             self._last_cnt[w] = cnt
 
+        self._measure_speed(fb, now, dt)
+
         if self.s.speed_loop and self._frames > 0:
             loop_dt = 0.0 if gap else min(dt, 0.5)
             for w in range(2):
                 before = self.loops[w].fault
-                self.loops[w].update(self._target[w], self._rpm[w], loop_dt)
+                self.loops[w].update(self._target[w], self._speed[w], loop_dt)
                 if self.loops[w].fault and not before:
                     self.events.append(
                         f"{'LEFT' if w == LEFT else 'RIGHT'} wheel "
@@ -629,6 +659,30 @@ class HoverboardLink:
         self._fb = fb
         self._last_frame = now
         self._frames += 1
+
+    def _measure_speed(self, fb: Feedback, now: float, dt: float):
+        """Best wheel speed: the board's RPM, or the counter rate when the wheel is
+        slow enough for the RPM to be coarse or blind (0 below ~5 rpm)."""
+        if fb.counts is None:
+            self._speed = list(self._rpm)
+            return
+        self._history.append((now, tuple(self._revs)))
+        while len(self._history) > 2 and now - self._history[1][0] >= self.s.counter_window:
+            self._history.popleft()
+        t0, revs0 = self._history[0]
+        span = now - t0
+        for w in range(2):
+            counted = (self._revs[w] - revs0[w]) / span * 60.0 if span > 0.0 else 0.0
+            self._speed[w] = counted if abs(self._rpm[w]) < self.s.slow_rpm else self._rpm[w]
+            # The counter must agree with the RPM in sign when the wheel clearly turns.
+            disagree = abs(self._rpm[w]) > 15.0 and counted * self._rpm[w] < 0.0
+            self._mismatch[w] = self._mismatch[w] + dt if disagree else 0.0
+            if self._mismatch[w] > 0.5 and not self._mismatch_told[w]:
+                self._mismatch_told[w] = True
+                name = 'left' if w == LEFT else 'right'
+                self.events.append(
+                    f'{name.upper()} wheel counter counts against its measured speed: '
+                    f'flip hoverboard.mainboard.counter_invert_{name} (see hw_check hoverboard)')
 
     def _command_bytes(self, zero=False, connected=True):
         cmd_b = [0.0, 0.0]
@@ -660,6 +714,8 @@ class HoverboardLink:
             connected=self._connected(now),
             layout=self.parser.layout,
             rpm=tuple(self._rpm),
+            speed=tuple(self._speed),
+            counters=fb is not None and fb.counts is not None,
             revs=tuple(self._revs),
             target_rpm=tuple(self._target),
             output=tuple(self._output),
@@ -690,7 +746,7 @@ class FakeMainboard:
 
     def __init__(self, layout=LEN_UPSTREAM, mode='vlt', clock=time.monotonic, period=0.01,
                  tau=0.15, dead=40.0, gain=0.8, right_gain=0.9, battery_v=38.0,
-                 speed_coeff=1.0, steer_coeff=0.5, timeout=0.8):
+                 speed_coeff=1.0, steer_coeff=0.5, timeout=0.8, counter_sign=(1, 1)):
         self.layout = layout
         self.mode = mode
         self.clock = clock
@@ -702,6 +758,7 @@ class FakeMainboard:
         self.speed_coeff = speed_coeff
         self.steer_coeff = steer_coeff
         self.timeout = timeout
+        self.counter_sign = counter_sign
         self.rpm = [0.0, 0.0]           # board frame, forward positive
         self.ticks = [0.0, 0.0]
         self.cmd = (0, 0)               # (steer, speed)
@@ -770,9 +827,15 @@ class FakeMainboard:
             self.rpm[w] += (target - self.rpm[w]) * min(1.0, dt / self.tau)
             self.ticks[w] += self.rpm[w] / 60.0 * 90.0 * dt
 
+    BLIND_RPM = 5.3        # hall edges > 125 ms apart: the board reports 0
+
+    def _measured(self, w):
+        rpm = self.rpm[w]
+        return 0 if abs(rpm) < self.BLIND_RPM else int(rpm)     # whole rpm, like n_mot
+
     def _emit(self):
-        speed_l, speed_r = round(self.rpm[0]), -round(self.rpm[1])   # pwmr = -cmdR
-        cnt = [int(math.floor(t)) % 9000 for t in self.ticks]
+        speed_l, speed_r = self._measured(0), -self._measured(1)   # pwmr = -cmdR
+        cnt = [int(math.floor(t * self.counter_sign[i])) % 9000 for i, t in enumerate(self.ticks)]
         self._tx += encode_feedback(self.layout, speed_l, speed_r, cnt[0], cnt[1],
                                     battery_v=self.battery_v, cmd1=self.cmd[0],
                                     cmd2=self.cmd[1])

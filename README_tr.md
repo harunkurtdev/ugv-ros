@@ -50,7 +50,7 @@ gemstone@t3-gem-o1:$ sudo bash scripts/start-native.sh
 
 `ugv_base`, H-köprüsü ve enkoderler yerine bir hoverboard mainboard'unu da sürebilir. Mainboard'da `VARIANT_USART` ile derlenmiş [hoverboard-firmware-hack-FOC](https://github.com/EmanuelFeru/hoverboard-firmware-hack-FOC) çalışır ve O1'in bir UART'ına bağlanır. Donanım dosyasının `ugv_base_node` bölümüne `drive: hoverboard` yazın; `hoverboard.*` anahtarları `src/ugv_base/ugv_base/config.py` dosyasındadır. `/wheel/odom` sonrasındaki her şey (EKF, SLAM, Nav2, web arayüzü) aynı kalır.
 
-- Sürücü, firmware'i geri besleme boyutundan tanır: 18 bayt upstream'dir (tekerlek sayacı yok), 22 veya 26 bayt hoverboard-robotics fork'udur (hall sayaçları).
+- Sürücü, firmware'i geri besleme boyutundan tanır. 18 bayt: tekerlek sayacı olmayan upstream; odometri RPM'in integralidir ve kart ~5 rpm'in altında RPM'i 0 bildirir. 22 bayt: hall sayaçları (`ENABLE_ODOMETRY` ile derlenmiş upstream ya da hoverboard-robotics fork'u). 26 bayt: sayaçlar ve akımlar. Sayaç varsa odometri hall adımlarını sayar ve yavaş tekerlek hızı sayaçlardan ölçülür.
 - `speed_loop: true`, VLT_MODE'daki kartlar için tekerlek hız döngüsünü O1'de, her geri besleme çerçevesinde çalıştırır. `false` olduğunda komut, SPD_MODE'daki kart için RPM'dir.
 - Düşük batarya koruması önce hızı sınırlar, sonra tekerlekleri durdurur. Gerilim `/battery_state` üzerinde yayınlanır.
 - `ros2 run ugv_base hw_check hoverboard --config <dosya>` bağlantıyı ve tekerlek yönlerini kontrol eder.

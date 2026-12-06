@@ -207,6 +207,10 @@ def link_settings(cfg: dict) -> hb.LinkSettings:
         speed_coeff=float(cfg[p + 'mainboard.speed_coeff']),
         steer_coeff=float(cfg[p + 'mainboard.steer_coeff']),
         n_mot_max=float(cfg[p + 'mainboard.n_mot_max']),
+        counter_invert_left=bool(cfg[p + 'mainboard.counter_invert_left']),
+        counter_invert_right=bool(cfg[p + 'mainboard.counter_invert_right']),
+        min_rpm=float(cfg[p + 'min_rpm']),
+        slow_rpm=float(cfg[p + 'slow_rpm']),
         cmd_period=float(cfg[p + 'cmd_period']),
         cmd_timeout=float(cfg[p + 'cmd_timeout']),
         gains=hb.LoopGains(**{k: float(cfg[f'{p}loop.{k}']) for k in (
@@ -274,7 +278,7 @@ class HoverboardDrivetrain:
         return delta
 
     def speeds(self):
-        rpm = self.link.state().rpm
+        rpm = self.link.state().speed
         return self._mps(rpm[0]), self._mps(rpm[1])
 
     def state(self) -> hb.LinkState:

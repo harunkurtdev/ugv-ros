@@ -150,9 +150,13 @@ def cmd_hoverboard(cfg, dt, args):
     if st.layout == hb.LEN_UPSTREAM and not cfg['hoverboard.speed_loop']:
         print('  !! upstream firmware (VLT_MODE) with speed_loop: false: the wheels will '
               'creep or not move; set hoverboard.speed_loop: true')
-    if st.layout != hb.LEN_UPSTREAM and cfg['hoverboard.speed_loop']:
-        print('  note: this board has wheel counters (fork). If it is built in SPD_MODE, '
-              'set hoverboard.speed_loop: false')
+    if st.layout == hb.LEN_UPSTREAM:
+        print('  note: no wheel counters: odometry integrates the RPM, which reads 0 below '
+              '~5 rpm. Rebuild the firmware with ENABLE_ODOMETRY (Inc/config.h) for '
+              '22-byte feedback with hall counters; set hoverboard.min_rpm until then')
+    elif cfg['hoverboard.speed_loop']:
+        print('  wheel counters present. VLT_MODE (upstream + ENABLE_ODOMETRY): keep '
+              'speed_loop: true. SPD_MODE (e.g. the hoverboard-robotics fork): set it false')
 
     print('\nStand behind the robot facing forward; left/right are your left/right. '
           'Wheels off the ground.')
@@ -175,8 +179,13 @@ def cmd_hoverboard(cfg, dt, args):
         turns = [after.revs[i] - before[i] for i in range(2)]
         for event in dt.drain_events():
             print(f'  {event}')
-        print(f'  measured: this wheel peak {peak[idx]:+.0f} rpm, {turns[idx]:+.2f} turns; '
-              f'other wheel {peak[1 - idx]:+.0f} rpm')
+        source = 'hall counters' if after.counters else 'integrated rpm'
+        print(f'  measured: this wheel peak {peak[idx]:+.0f} rpm, {turns[idx]:+.2f} turns '
+              f'({source}); other wheel {peak[1 - idx]:+.0f} rpm')
+        if after.counters and abs(peak[idx]) > 3 and turns[idx] * peak[idx] < 0:
+            name = SIDES[1 - idx] if cfg['hoverboard.swap_wheels'] else side
+            print(f'  -> the hall counter runs against the speed: flip '
+                  f'hoverboard.mainboard.counter_invert_{name}')
         answer = input(f'Did the {SIDE_LABEL[side]} wheel turn? [y/n]: ').strip().lower()
         if answer.startswith('n'):
             print('  -> flip hoverboard.swap_wheels (the board\'s left is the robot\'s right)')

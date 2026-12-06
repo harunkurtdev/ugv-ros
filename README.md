@@ -50,7 +50,7 @@ gemstone@t3-gem-o1:$ sudo bash scripts/start-native.sh
 
 `ugv_base` can drive a hoverboard mainboard instead of the H-bridge and encoders. The mainboard runs [hoverboard-firmware-hack-FOC](https://github.com/EmanuelFeru/hoverboard-firmware-hack-FOC) with `VARIANT_USART` and connects to an O1 UART. Set `drive: hoverboard` in `ugv_base_node`'s section of the hardware file; the `hoverboard.*` keys are listed in `src/ugv_base/ugv_base/config.py`. Everything after `/wheel/odom` (EKF, SLAM, Nav2, web UI) stays the same.
 
-- The driver detects the firmware from the feedback size: 18 bytes means upstream (no wheel counters), 22 or 26 bytes means the hoverboard-robotics fork (hall counters).
+- The driver detects the firmware from the feedback size. 18 bytes: upstream without wheel counters, so odometry integrates the RPM, which the board reports as 0 below ~5 rpm. 22 bytes: hall counters, from upstream built with `ENABLE_ODOMETRY` or from the hoverboard-robotics fork. 26 bytes: counters plus currents. With counters, odometry counts hall ticks and slow wheels are measured from them.
 - `speed_loop: true` runs the wheel speed loop on the O1, on every feedback frame, for boards in VLT_MODE. With `false`, the command is the RPM for a board in SPD_MODE.
 - Low-battery protection limits the speed, then stops the wheels. The voltage is published on `/battery_state`.
 - `ros2 run ugv_base hw_check hoverboard --config <file>` checks the link and the wheel directions.

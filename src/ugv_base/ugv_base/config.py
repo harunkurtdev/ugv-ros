@@ -59,6 +59,11 @@ DEFAULTS = {
     'hoverboard.mainboard.speed_coeff': 1.0,     # SPEED_COEFFICIENT
     'hoverboard.mainboard.steer_coeff': 0.5,     # STEER_COEFFICIENT
     'hoverboard.mainboard.n_mot_max': 1000.0,    # rpm that cmd 1000 means in SPD_MODE
+    'hoverboard.mainboard.counter_invert_left': False,   # hall counter counts backwards
+    'hoverboard.mainboard.counter_invert_right': False,
+    'hoverboard.min_rpm': 0.0,                # lift small targets past the board's ~5 rpm
+                                              # blind spot (useful without counters)
+    'hoverboard.slow_rpm': 10.0,              # below this, measure speed from the counters
     'hoverboard.cmd_period': 0.05,
     'hoverboard.cmd_timeout': 1.0,
     'hoverboard.loop.static': 60.0,           # speed loop, board command units
