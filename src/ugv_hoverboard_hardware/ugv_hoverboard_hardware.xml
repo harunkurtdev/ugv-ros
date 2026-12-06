@@ -1,0 +1,10 @@
+<library path="ugv_hoverboard_hardware">
+  <class name="ugv_hoverboard_hardware/HoverboardSystem"
+         type="ugv_hoverboard_hardware::HoverboardSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>
+      Hoverboard mainboard (hoverboard-firmware-hack-FOC, VARIANT_USART) on a UART:
+      two wheel joints, velocity command, position and velocity state.
+    </description>
+  </class>
+</library>

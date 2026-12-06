@@ -39,6 +39,13 @@ instead of editing this repository:
                                 applied on top of config/control.yaml
   nav_overrides  <yaml>         Nav2 keys applied on top of ugv_navigation's nav2.yaml
   slam_overrides <yaml>         slam_toolbox keys applied on top of slam.yaml
+  description_xacro <xacro>     URDF instead of ugv_description's ugv.urdf.xacro (it is
+                                passed robot_config:= as well)
+  base           ugv | none     ugv: ugv_base_node drives the wheels (hardware file).
+                                none: something else does, e.g. ros2_control with
+                                diff_drive_controller started by the robot's own launch
+                                file; it must publish /wheel/odom (and the odom TF when
+                                fusion:=false) and /joint_states
 """
 
 import os
@@ -69,6 +76,8 @@ ARGS = {
     'control_overrides': '',
     'nav_overrides': '',
     'slam_overrides': '',
+    'description_xacro': '',
+    'base': 'ugv',
 }
 
 
@@ -121,10 +130,14 @@ def _setup(context):
     odom_topic = '/odometry/filtered' if fusion else '/wheel/odom'
     # In simulation Gazebo stands in for ugv_base_node, ugv_imu_node and the lidar driver.
     actions = [SetParameter(name='use_sim_time', value=True)] if sim else []
-    actions.append(_include('ugv_description', 'description.launch.py', context,
-                            robot_config=robot_config))
+    description = {'robot_config': robot_config}
+    if arg['description_xacro']:
+        description['xacro_file'] = os.path.expanduser(arg['description_xacro'])
+    actions.append(_include('ugv_description', 'description.launch.py', context, **description))
+    if arg['base'] not in ('ugv', 'none'):
+        raise RuntimeError(f"base must be ugv or none, got: {arg['base']}")
 
-    if not sim:
+    if not sim and arg['base'] == 'ugv':
         actions.append(Node(
             package='ugv_base', executable='ugv_base_node', output='screen',
             parameters=[hardware, {

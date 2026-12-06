@@ -22,6 +22,7 @@ setup(
         'console_scripts': [
             'ugv_base_node = ugv_base.base_node:main',
             'hw_check = ugv_base.hw_check:main',
+            'fake_mainboard = ugv_base.fake_mainboard:main',
         ],
     },
 )

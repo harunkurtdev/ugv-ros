@@ -2,6 +2,9 @@
 
 The wheel joint angles come from ugv_base_node's /joint_states topic.
 robot_config: geometry file (default: this package's config/robot.yaml).
+xacro_file:   URDF to build (default: urdf/ugv.urdf.xacro). A robot can wrap
+              ugv.urdf.xacro in its own file, e.g. to add a <ros2_control> block;
+              it gets robot_config:= too.
 """
 
 from launch import LaunchDescription
@@ -13,14 +16,16 @@ from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
-    xacro_file = PathJoinSubstitution(
+    default_xacro = PathJoinSubstitution(
         [FindPackageShare('ugv_description'), 'urdf', 'ugv.urdf.xacro'])
+    xacro_file = LaunchConfiguration('xacro_file')
 
     default_config = PathJoinSubstitution(
         [FindPackageShare('ugv_description'), 'config', 'robot.yaml'])
 
     return LaunchDescription([
         DeclareLaunchArgument('robot_config', default_value=default_config),
+        DeclareLaunchArgument('xacro_file', default_value=default_xacro),
         Node(
             package='robot_state_publisher',
             executable='robot_state_publisher',
